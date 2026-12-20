@@ -84,7 +84,7 @@ jobs:
           (Get-Item "$release\quicksend.exe").VersionInfo | Format-List FileDescription, ProductName, FileVersion, OriginalFilename
 
       - name: Upload portable Release folder
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: QuickSend-Windows-Release
           path: app/build/windows/x64/runner/Release/
