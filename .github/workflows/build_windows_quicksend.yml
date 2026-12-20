@@ -1,0 +1,92 @@
+name: Build QuickSend for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: "3.41.9"
+
+jobs:
+  windows-release:
+    name: Windows x64 Release (unsigned, portable)
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Enable long file paths
+        run: git config --system core.longpaths true
+
+      # subosito/flutter-action extracts the SDK with unzip, which Git for Windows no longer ships
+      - name: Install unzip
+        run: choco install unzip --no-progress -y
+
+      - name: Set up Flutter ${{ env.FLUTTER_VERSION }}
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Toolchain versions
+        run: |
+          flutter --version
+          rustup show
+          cargo --version
+
+      # app/windows/CMakeLists.txt installs localsend_msix_helper.msix as part of its bundle install step
+      - name: Build MSIX helper payload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $makepri = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64\makepri.exe' | Select-Object -Last 1
+          & $makepri.FullName new /pr support\build\msix\content /cf support\build\msix\priconfig.xml /mn support\build\msix\content\AppxManifest.xml /of support\build\msix\content\resources.pri /o
+          & 'C:\Program Files (x86)\Windows Kits\10\App Certification Kit\makeappx.exe' pack /o /d support\build\msix\content /nv /p app\windows\localsend_msix_helper.msix
+          if (-not (Test-Path 'app\windows\localsend_msix_helper.msix')) { throw 'MSIX helper was not produced' }
+
+      - name: flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: flutter build windows --release
+        working-directory: app
+        run: flutter build windows --release
+
+      - name: Assemble portable bundle
+        working-directory: app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $release = 'build\windows\x64\runner\Release'
+          if (-not (Test-Path "$release\quicksend.exe")) { throw "quicksend.exe missing from $release" }
+
+          # empty default settings, same as the upstream portable zip
+          Set-Content -Path "$release\settings.json" -Value '{}' -Encoding ascii
+
+          # Microsoft-signed VC++ runtime DLLs so the portable folder runs on clean PCs
+          Copy-Item ..\support\build\windows\x64\msvcp140.dll $release
+          Copy-Item ..\support\build\windows\x64\vcruntime140.dll $release
+          Copy-Item ..\support\build\windows\x64\vcruntime140_1.dll $release
+
+          # MSIX helper only matters for the installer; not for the portable folder
+          Remove-Item "$release\localsend_msix_helper.msix" -ErrorAction SilentlyContinue
+          Remove-Item "$release\install_msix_helper.ps1" -ErrorAction SilentlyContinue
+          Remove-Item "$release\quicksend.exe.manifest" -ErrorAction SilentlyContinue
+
+          Get-ChildItem $release -Recurse -Depth 1 | Select-Object FullName, Length | Format-Table -AutoSize
+          (Get-Item "$release\quicksend.exe").VersionInfo | Format-List FileDescription, ProductName, FileVersion, OriginalFilename
+
+      - name: Upload portable Release folder
+        uses: actions/upload-artifact@v6
+        with:
+          name: QuickSend-Windows-Release
+          path: app/build/windows/x64/runner/Release/
+          if-no-files-found: error
+          retention-days: 14
